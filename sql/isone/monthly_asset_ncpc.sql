@@ -22,7 +22,7 @@ ORDER BY asset_name;
 
 
 
-COPY ncpc_credits TO '/home/adrian/Documents/repos/git/thumbert/elec-server/docs/isone_monthly_asset_ncpc/web/monthly_asset_ncpc.parquet' (FORMAT parquet);
+COPY ncpc_credits TO '/home/adrian/Documents/repos/git/thumbert/elec-server/docs/isone_monthly_asset_ncpc/web/data/monthly_asset_ncpc.parquet' (FORMAT parquet);
 
 
 ---=======================================================================

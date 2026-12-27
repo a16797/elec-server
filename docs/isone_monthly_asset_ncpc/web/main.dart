@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 
+import 'package:isone_monthly_asset_ncpc/lib_data.dart';
 import 'package:isone_monthly_asset_ncpc/settings.dart';
+import 'package:plotly_dart/plotly_dart.dart';
 import 'package:web/web.dart' as web;
 
 @JS('duckdbQuery')
@@ -68,7 +71,12 @@ void main() async {
       web.document.querySelector('#asset-type') as web.HTMLSelectElement;
   final marketControl =
       web.document.querySelector('#market') as web.HTMLSelectElement;
-  final apply = web.document.querySelector('#apply') as web.HTMLButtonElement;
+  final splitZoneControl =
+      web.document.querySelector('#split-zone') as web.HTMLInputElement;
+  final splitAssetTypeControl =
+      web.document.querySelector('#split-asset-type') as web.HTMLInputElement;
+  final splitAssetNameControl =
+      web.document.querySelector('#split-asset-name') as web.HTMLInputElement;
   final reset = web.document.querySelector('#reset') as web.HTMLButtonElement;
   final pagination =
       web.document.querySelector('#pagination') as web.HTMLElement;
@@ -77,7 +85,9 @@ void main() async {
   final nextPage =
       web.document.querySelector('#next-page') as web.HTMLButtonElement;
   final pageLabel = web.document.querySelector('#page-label')!;
-  final rows = web.document.querySelector('#ncpc-rows') as web.Element;
+  final tableRows = web.document.querySelector('#ncpc-rows') as web.Element;
+  final chartContainer =
+      web.document.querySelector('#chart-container') as web.HTMLElement;
   final resultStatus = web.document.querySelector('#result-status')!;
   final copyCsv =
       web.document.querySelector('#copy-csv') as web.HTMLButtonElement;
@@ -88,6 +98,7 @@ void main() async {
   var queryNumber = 0;
   var page = 0;
   var csv = '';
+  Timer? filterTimer;
 
   void addOptions(web.HTMLSelectElement select, Iterable<String> values) {
     for (final value in values) {
@@ -151,7 +162,7 @@ void main() async {
   }
 
   void renderRows(List<Map<String, Object?>> data) {
-    rows.textContent = '';
+    tableRows.textContent = '';
     csv = '';
     copyCsv.disabled = data.isEmpty;
 
@@ -163,7 +174,7 @@ void main() async {
       empty.colSpan = _resultColumns.length;
       empty.textContent = 'No NCPC credits match these filters.';
       row.append(empty);
-      rows.append(row);
+      tableRows.append(row);
       return;
     }
 
@@ -173,7 +184,7 @@ void main() async {
         final className = column == 'ncpc_credit' ? 'has-text-right' : null;
         row.append(cell(displayedValue(record, column), className: className));
       }
-      rows.append(row);
+      tableRows.append(row);
     }
 
     csv = [
@@ -183,6 +194,18 @@ void main() async {
             .map((column) => csvValue(displayedValue(record, column)))
             .join(','),
     ].join('\r\n');
+  }
+
+  void renderChart() {
+    makeTraces(rows);
+    makeLayout();
+    chartContainer.textContent = '';
+    Plotly(
+      container: chartContainer,
+      divId: 'chart',
+      traces: traces,
+      layout: layout,
+    );
   }
 
   String aggregateQuery({
@@ -205,6 +228,10 @@ void main() async {
       selections.add('asset_name');
       groupBy.add('asset_name');
     }
+    if (splitByAssetType) {
+      selections.add('asset_type');
+      groupBy.add('asset_type');
+    }
     selections.add('SUM(ncpc_credit)::DOUBLE AS ncpc_credit');
 
     return '''
@@ -219,17 +246,26 @@ GROUP BY ${groupBy.join(', ')}
     final currentQuery = ++queryNumber;
     error.setAttribute('hidden', '');
     resultStatus.textContent = 'Querying NCPC credits...';
-    apply.classList.add('is-loading');
     copyStatus.textContent = '';
 
-    final selectedFromMonth = parseMonth(fromMonthControl.value);
-    final selectedEndMonth = parseMonth(endMonthControl.value);
+    int? selectedFromMonth;
+    int? selectedEndMonth;
+    try {
+      selectedFromMonth = parseMonth(fromMonthControl.value);
+      selectedEndMonth = parseMonth(endMonthControl.value);
+    } on FormatException catch (exception) {
+      resultStatus.textContent = exception.message;
+      return;
+    }
     if (selectedFromMonth != null) startMonth = selectedFromMonth;
     if (selectedEndMonth != null) endMonth = selectedEndMonth;
     zonePtid = zonePtidControl.value.isEmpty ? null : zonePtidControl.value;
     assetName = assetNameControl.value.isEmpty ? null : assetNameControl.value;
     assetType = assetTypeControl.value.isEmpty ? null : assetTypeControl.value;
     market = marketControl.value.isEmpty ? null : marketControl.value;
+    splitByZone = splitZoneControl.checked;
+    splitByAssetType = splitAssetTypeControl.checked;
+    splitByAssetName = splitAssetNameControl.checked;
 
     final filters = <String>[];
     if (selectedFromMonth != null) filters.add('month >= $selectedFromMonth');
@@ -249,26 +285,23 @@ GROUP BY ${groupBy.join(', ')}
     final where = filters.isEmpty ? 'TRUE' : filters.join(' AND ');
     final groupedQuery = aggregateQuery(
       where: where,
-      aggregateZone: zonePtid == null,
-      aggregateAsset: assetName == null,
+      aggregateZone: zonePtid == null && !splitByZone,
+      aggregateAsset: assetName == null && !splitByAssetName,
     );
     final select =
         '''
 $groupedQuery
 ORDER BY month, zone_ptid NULLS FIRST, asset_name NULLS FIRST
-LIMIT $pageSize
-OFFSET ${page * pageSize}
 ''';
 
     try {
-      final results = await Future.wait([
-        query(select),
-        query('SELECT count(*)::BIGINT AS count FROM ($groupedQuery) totals'),
-      ]);
+      final results = await query(select);
       if (currentQuery != queryNumber) return;
-      final data = results.first;
-      final total = int.parse('${results.last.first['count']}');
+      rows = results;
+      final total = rows.length;
+      final data = rows.skip(page * pageSize).take(pageSize).toList();
       renderRows(data);
+      renderChart();
       final pageCount = total == 0 ? 1 : (total + pageSize - 1) ~/ pageSize;
       final first = total == 0 ? 0 : page * pageSize + 1;
       final last = (page * pageSize + data.length).clamp(0, total);
@@ -280,9 +313,15 @@ OFFSET ${page * pageSize}
       pagination.removeAttribute('hidden');
     } catch (exception) {
       if (currentQuery == queryNumber) showError(exception);
-    } finally {
-      if (currentQuery == queryNumber) apply.classList.remove('is-loading');
     }
+  }
+
+  void triggerQuery() {
+    filterTimer?.cancel();
+    filterTimer = Timer(const Duration(milliseconds: 300), () {
+      page = 0;
+      loadRows();
+    });
   }
 
   void setControlsEnabled(bool enabled) {
@@ -293,7 +332,9 @@ OFFSET ${page * pageSize}
       assetNameControl,
       assetTypeControl,
       marketControl,
-      apply,
+      splitZoneControl,
+      splitAssetTypeControl,
+      splitAssetNameControl,
       reset,
     ]) {
       if (enabled) {
@@ -321,6 +362,9 @@ OFFSET ${page * pageSize}
       assetTypeControl.selectedIndex = 0;
       await loadAssetNames();
       marketControl.selectedIndex = 0;
+      splitZoneControl.checked = splitByZone = false;
+      splitAssetTypeControl.checked = splitByAssetType = false;
+      splitAssetNameControl.checked = splitByAssetName = false;
       page = 0;
       loadRows();
     }).toJS,
@@ -329,8 +373,34 @@ OFFSET ${page * pageSize}
     'change',
     ((web.Event event) async {
       await loadAssetNames();
+      page = 0;
+      loadRows();
     }).toJS,
   );
+  for (final control in [fromMonthControl, endMonthControl]) {
+    control.addEventListener(
+      'input',
+      ((web.Event event) {
+        triggerQuery();
+      }).toJS,
+    );
+  }
+  for (final control in [
+    zonePtidControl,
+    assetNameControl,
+    marketControl,
+    splitZoneControl,
+    splitAssetTypeControl,
+    splitAssetNameControl,
+  ]) {
+    control.addEventListener(
+      'change',
+      ((web.Event event) {
+        page = 0;
+        loadRows();
+      }).toJS,
+    );
+  }
   previousPage.addEventListener(
     'click',
     ((web.Event event) {

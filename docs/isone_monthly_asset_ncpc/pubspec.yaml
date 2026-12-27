@@ -7,6 +7,9 @@ environment:
   sdk: ^3.14.0
 
 dependencies:
+  collection: ^1.15.0
+  plotly_dart:
+    git: https://github.com/thumbert/plotly_dart.git
   web: ^1.1.1
 
 dev_dependencies:
